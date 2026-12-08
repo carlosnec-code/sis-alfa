@@ -61,7 +61,7 @@
     <div id="login-container" class="min-h-screen flex items-center justify-center bg-slate-100 dark:bg-slate-950 p-4 w-full">
         <div class="bg-white dark:bg-slate-900 p-8 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 w-full max-w-md">
             <div class="text-center mb-6">
-                <img src="logo.png" alt="Logo Ministerio" class="w-20 h-20 mx-auto mb-3 object-contain rounded-full shadow-sm" onerror="this.onerror=null; this.src='https://via.placeholder.com/80?text=Logo';">
+                <img src="logo.png" alt="Logo Ministerio" class="w-20 h-20 mx-auto mb-3 object-contain rounded-full shadow-sm" onerror="this.onerror=null; this.style.display='none';">
                 <h2 class="text-xl font-bold text-slate-900 dark:text-white">Ministerio de Alfabetización</h2>
                 <p class="text-xs text-slate-500 dark:text-slate-400">Ingresa tus credenciales para acceder</p>
             </div>
@@ -945,6 +945,8 @@
                         </div>
                     </div>
                 </div>
+
+                <div id="student-form-error" class="hidden text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 p-3 rounded-xl font-medium"></div>
 
                 <div class="flex justify-end space-x-3 pt-3 border-t border-slate-100 dark:border-slate-700">
                     <button type="button" onclick="closeModal('student-modal')" class="bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-700 dark:text-slate-200 font-medium py-2 px-4 rounded-xl text-xs">Cancelar</button>
@@ -3080,23 +3082,45 @@
             }
         }
 
-        async function subirArchivoSupabase(inputFileElement, carpeta) {
-            const file = inputFileElement.files[0];
-            if (!file) return null;
+        function mostrarErrorAlumno(msg) {
+            const box = document.getElementById('student-form-error');
+            if (box) {
+                box.textContent = msg;
+                box.classList.remove('hidden');
+            }
+            showToast(msg, 'error');
+        }
 
-            const fileExt = file.name.split('.').pop();
-            const fileName = `${carpeta}/${Date.now()}_${Math.random().toString(36).substring(7)}.${fileExt}`;
+        function limpiarErrorAlumno() {
+            const box = document.getElementById('student-form-error');
+            if (box) {
+                box.textContent = '';
+                box.classList.add('hidden');
+            }
+        }
+
+        async function subirArchivoSupabase(inputFileElement, carpeta) {
+            const file = inputFileElement && inputFileElement.files ? inputFileElement.files[0] : null;
+            if (!file) return { path: null, error: null };
+
+            const partes = file.name.split('.');
+            const rawExt = partes.length > 1 ? partes.pop().toLowerCase() : 'bin';
+            const fileExt = rawExt.replace(/[^a-z0-9]/g, '') || 'bin';
+            const fileName = `${carpeta}/${Date.now()}_${Math.random().toString(36).substring(2, 7)}.${fileExt}`;
 
             const { data, error } = await supabaseClient.storage
                 .from(CONFIG.STORAGE_BUCKET)
-                .upload(fileName, file);
+                .upload(fileName, file, {
+                    cacheControl: '3600',
+                    upsert: false
+                });
 
             if (error) {
                 console.error('Error al subir archivo:', error);
-                return null;
+                return { path: null, error: `${carpeta}: ${error.message}` };
             }
 
-            return fileName;
+            return { path: data?.path || fileName, error: null };
         }
 
         function renderDashboard() {
@@ -3236,6 +3260,7 @@
         }
 
         function openAddStudentModal() {
+            limpiarErrorAlumno();
             document.getElementById('student-form').reset();
             document.getElementById('student-id').value = '';
             document.getElementById('student-direccion').value = '';
@@ -3259,6 +3284,7 @@
         }
 
         async function editStudent(id) {
+            limpiarErrorAlumno();
             const student = state.students.find(s => s.id === id);
             if (!student) return;
 
@@ -3301,68 +3327,116 @@
 
         async function handleStudentSubmit(e) {
             e.preventDefault();
+            limpiarErrorAlumno();
+
             const btn = document.getElementById('btn-submit-student');
+            const textoOriginal = btn.innerHTML;
             btn.disabled = true;
             btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Guardando...`;
 
             try {
-                const idInput = document.getElementById('student-id').value;
-                const studentExistente = idInput ? state.students.find(s => s.id === parseInt(idInput, 10)) : null;
+                const nombres = document.getElementById('student-nombres').value.trim();
+                const apellidos = document.getElementById('student-apellidos').value.trim();
+                const maestroResponsable = document.getElementById('student-maestro').value.trim();
 
-                const fotoUrlNueva = await subirArchivoSupabase(document.getElementById('student-foto'), 'fotos');
-                const duiUrlNuevo = await subirArchivoSupabase(document.getElementById('file-dui'), 'duis');
-                const partidaUrlNuevo = await subirArchivoSupabase(document.getElementById('file-partida'), 'partidas');
-                const certificadoUrlNuevo = await subirArchivoSupabase(document.getElementById('file-certificado'), 'certificados');
+                if (!nombres || !apellidos) {
+                    mostrarErrorAlumno('Debes ingresar nombres y apellidos del alumno.');
+                    return;
+                }
+
+                if (!maestroResponsable) {
+                    mostrarErrorAlumno('Debes seleccionar un Maestro Responsable.');
+                    return;
+                }
+
+                const idInput = document.getElementById('student-id').value;
+                const studentExistente = idInput ? state.students.find(s => String(s.id) === String(idInput)) : null;
+
+                const [fotoSub, duiSub, partidaSub, certSub] = await Promise.all([
+                    subirArchivoSupabase(document.getElementById('student-foto'), 'fotos'),
+                    subirArchivoSupabase(document.getElementById('file-dui'), 'duis'),
+                    subirArchivoSupabase(document.getElementById('file-partida'), 'partidas'),
+                    subirArchivoSupabase(document.getElementById('file-certificado'), 'certificados')
+                ]);
+
+                const erroresSubida = [fotoSub.error, duiSub.error, partidaSub.error, certSub.error].filter(Boolean);
+                if (erroresSubida.length > 0) {
+                    mostrarErrorAlumno('Error al subir archivo a Storage: ' + erroresSubida.join(' | '));
+                    return;
+                }
 
                 const selectLevel = document.getElementById('student-level');
+                const edadRaw = document.getElementById('student-age').value.trim();
                 const obsTexto = document.getElementById('student-observaciones').value.trim();
 
                 const payload = {
-                    nombres: document.getElementById('student-nombres').value,
-                    apellidos: document.getElementById('student-apellidos').value,
-                    documento: document.getElementById('student-dni').value,
-                    telefono: document.getElementById('student-phone').value,
-                    direccion: document.getElementById('student-direccion').value,
-                    edad: document.getElementById('student-age').value ? parseInt(document.getElementById('student-age').value, 10) : null,
+                    nombres,
+                    apellidos,
+                    documento: document.getElementById('student-dni').value.trim(),
+                    telefono: document.getElementById('student-phone').value.trim(),
+                    direccion: document.getElementById('student-direccion').value.trim(),
+                    edad: edadRaw !== '' ? parseInt(edadRaw, 10) : null,
                     nivel: selectLevel.value,
-                    maestro_responsable: document.getElementById('student-maestro').value,
-                    foto_url: fotoUrlNueva || (studentExistente ? studentExistente.foto_url : null),
-                    dui_url: duiUrlNuevo || (studentExistente ? studentExistente.dui_url : null),
-                    partida_url: partidaUrlNueva || (studentExistente ? studentExistente.partida_url : null),
-                    certificado_url: certificadoUrlNuevo || (studentExistente ? studentExistente.certificado_url : null)
+                    maestro_responsable: maestroResponsable,
+                    foto_url: fotoSub.path || (studentExistente ? studentExistente.foto_url : null),
+                    dui_url: duiSub.path || (studentExistente ? studentExistente.dui_url : null),
+                    partida_url: partidaSub.path || (studentExistente ? studentExistente.partida_url : null),
+                    certificado_url: certSub.path || (studentExistente ? studentExistente.certificado_url : null)
                 };
 
-                let error;
-                let savedRecord = null;
+                let savedId = idInput || null;
+
                 if (idInput) {
-                    const res = await supabaseClient.from('alumnos').update(payload).eq('id', parseInt(idInput, 10)).select().maybeSingle();
-                    error = res.error;
-                    savedRecord = res.data;
+                    const { data, error } = await supabaseClient
+                        .from('alumnos')
+                        .update(payload)
+                        .eq('id', parseInt(idInput, 10))
+                        .select('id')
+                        .maybeSingle();
+
+                    if (error) {
+                        mostrarErrorAlumno('Error al actualizar alumno: ' + error.message);
+                        return;
+                    }
+                    if (data?.id) savedId = data.id;
                 } else {
-                    const res = await supabaseClient.from('alumnos').insert([payload]).select().maybeSingle();
-                    error = res.error;
-                    savedRecord = res.data;
+                    const { data, error } = await supabaseClient
+                        .from('alumnos')
+                        .insert([payload])
+                        .select('id')
+                        .maybeSingle();
+
+                    if (error) {
+                        mostrarErrorAlumno('Error al guardar alumno: ' + error.message);
+                        return;
+                    }
+                    if (data?.id) savedId = data.id;
                 }
 
-                if (error) {
-                    showToast('Error al guardar: ' + error.message, 'error');
-                } else {
-                    const targetId = savedRecord ? savedRecord.id : idInput;
-                    if (targetId) {
-                        state.observacionesLocales[String(targetId)] = obsTexto;
-                        guardarObservacionesLocales();
-                        await supabaseClient.from('alumnos').update({ observaciones_expediente: obsTexto }).eq('id', targetId);
+                if (savedId) {
+                    state.observacionesLocales[String(savedId)] = obsTexto;
+                    guardarObservacionesLocales();
+
+                    const { error: obsErr } = await supabaseClient
+                        .from('alumnos')
+                        .update({ observaciones_expediente: obsTexto })
+                        .eq('id', savedId);
+
+                    if (obsErr) {
+                        console.warn('Observación guardada localmente:', obsErr.message);
                     }
-                    showToast(idInput ? 'Alumno actualizado con éxito' : 'Alumno guardado con éxito');
-                    closeModal('student-modal');
-                    await cargarAlumnos();
-                    renderDashboard();
                 }
+
+                showToast(idInput ? 'Alumno actualizado con éxito' : 'Alumno guardado con éxito');
+                closeModal('student-modal');
+                await cargarAlumnos();
+                renderDashboard();
             } catch (err) {
-                showToast('Error inesperado al subir archivos', 'error');
+                console.error('Error en handleStudentSubmit:', err);
+                mostrarErrorAlumno('Detalle del error: ' + (err?.message || String(err)));
             } finally {
                 btn.disabled = false;
-                btn.innerHTML = `<i class="fa-solid fa-floppy-disk"></i> <span>Guardar Alumno</span>`;
+                btn.innerHTML = textoOriginal;
             }
         }
 
@@ -3551,8 +3625,21 @@
                     }
                 }
 
-                const fotoUrlNueva = await subirArchivoSupabase(document.getElementById('teacher-foto'), 'maestros_fotos');
-                const duiUrlNuevo = await subirArchivoSupabase(document.getElementById('teacher-dui-file'), 'maestros_duis');
+                const fotoRes = await subirArchivoSupabase(document.getElementById('teacher-foto'), 'maestros_fotos');
+                if (fotoRes.error) {
+                    showToast('Error al subir foto del maestro: ' + fotoRes.error.message, 'error');
+                    btn.disabled = false;
+                    btn.innerHTML = `<i class="fa-solid fa-floppy-disk"></i> <span>Guardar Maestro</span>`;
+                    return;
+                }
+
+                const duiRes = await subirArchivoSupabase(document.getElementById('teacher-dui-file'), 'maestros_duis');
+                if (duiRes.error) {
+                    showToast('Error al subir DUI del maestro: ' + duiRes.error.message, 'error');
+                    btn.disabled = false;
+                    btn.innerHTML = `<i class="fa-solid fa-floppy-disk"></i> <span>Guardar Maestro</span>`;
+                    return;
+                }
 
                 const payload = {
                     nombre: document.getElementById('teacher-nombre').value,
@@ -3562,8 +3649,8 @@
                     direccion: document.getElementById('teacher-direccion').value,
                     nivel: document.getElementById('teacher-nivel').value,
                     rol_nivel: document.getElementById('teacher-rol').value,
-                    foto_url: fotoUrlNueva || (mExistente ? mExistente.foto_url : null),
-                    dui_adjunto_url: duiUrlNuevo || (mExistente ? mExistente.dui_adjunto_url : null)
+                    foto_url: fotoRes.path || (mExistente ? mExistente.foto_url : null),
+                    dui_adjunto_url: duiRes.path || (mExistente ? mExistente.dui_adjunto_url : null)
                 };
 
                 let error;
